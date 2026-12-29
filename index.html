@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Prism Breach</title>
+<meta name="claude:search" content="Prism Breach is a 3D brick breaker game, similar to Breakout or Arkanoid. Move a paddle to smash glowing blocks across six levels with power-ups, hazards, bonus challenges, a boss core and synthesized sound.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#160f38;--ink:#f3f0ff;--hot:#ff5c8a;--sun:#ffc247;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font-family:'Chakra Petch',system-ui,sans-serif}
+#g{position:relative;height:100%;touch-action:none;user-select:none}
+canvas{display:block}
+#hud{position:absolute;top:8px;left:12px;right:12px;display:flex;justify-content:space-between;font-weight:700;pointer-events:none}
+#goal{position:absolute;top:34px;width:100%;text-align:center;color:var(--sun);font-size:14px;pointer-events:none}
+#msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;background:#160f38cc}
+h1{font-size:clamp(34px,9vw,68px);margin:0;text-shadow:3px 3px 0 var(--hot),-3px -3px 0 #35d6ed}
+p{max-width:32em;line-height:1.5}
+button{font:700 18px 'Chakra Petch',system-ui;background:var(--sun);color:#160f38;border:0;padding:12px 28px;cursor:pointer}
+#mute{position:absolute;right:10px;bottom:10px;font-size:13px;padding:6px 10px}
+input{font:16px system-ui;padding:10px;margin:4px;width:min(260px,80vw)}
+#msg{overflow:auto;justify-content:safe center}
+#msg button{margin:4px}[hidden]{display:none!important}
+#msg .alt{background:none;color:var(--ink);border:1px solid var(--ink);font-size:14px;padding:8px 14px}
+td,th{padding:2px 8px;font-size:14px}
+#spin{width:38px;height:38px;border:4px solid #ffffff33;border-top-color:var(--sun);border-radius:50%;animation:turn .8s linear infinite;margin:10px}@keyframes turn{to{transform:rotate(360deg)}}
+</style></head><body>
+<div id="g"><div id="hud"><span id="s"></span><span id="l"></span><span id="v"></span></div><div id="goal"></div>
+<div id="msg"><h1 id="h">Prism Breach</h1><p id="t">Move with mouse, finger or arrow keys. Click, tap or press Space to launch. P pauses. Catch gold capsules, dodge red ones, and hit bombs for chain blasts.</p><div id="spin" role="status" aria-label="Loading" hidden></div><div id="auth" hidden><input id="em" type="email" placeholder="Email" autocomplete="email"><br><input id="pw" type="password" placeholder="Password (6+ characters)" autocomplete="current-password"><br>
+<button id="in">Sign in</button><button id="up">Create account</button><br><button id="gg">Continue with Google</button><br><button class="alt" id="rs">Reset password</button></div>
+<button id="go" hidden>Start game</button><div id="more" hidden><button class="alt" id="new">New game</button><button class="alt" id="st">My stats</button><button class="alt" id="out">Sign out</button></div><div id="stats"></div></div>
+<button id="mute">Sound on</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const FIREBASE_CONFIG={apiKey:"AIzaSyAX0JQ_CLl6Hw14qoPKjQ8w2j3oTAM5UsM",authDomain:"blockstream-23826.firebaseapp.com",projectId:"blockstream-23826",storageBucket:"blockstream-23826.firebasestorage.app",messagingSenderId:"26442626047",appId:"1:26442626047:web:01bbb4b4bb669209bcedca",measurementId:"G-BM4QNCWZY8"};
+const $=id=>document.getElementById(id),R=Math.random;
+// 1-3 = hits, B = bomb, X = steel
+const LV=[
+{n:'First light',r:['.........','111111111','222222222','111111111'],c:['Clear in 75 seconds',g=>g.t<75]},
+{n:'Powder keg',r:['2222.2222','2B22.22B2','1111B1111','X.X...X.X'],c:['Reach a x8 combo',g=>g.best>=8]},
+{n:'Shifting tides',r:['333333333','.2222222.','..11B11..','222222222'],move:1,c:['Lose no balls',g=>!g.lost]},
+{n:'The crusher',r:['222222222','1B11111B1','333333333','111111111'],drop:9,c:['Clear in 100 seconds',g=>g.t<100]},
+{n:'Gravity well',r:['33X333X33','2.2.B.2.2','X1111111X','.........','..22222..'],well:1,c:['Reach a x10 combo',g=>g.best>=10]},
+{n:'Core breach',r:['X.......X','2B22222B2','111111111'],boss:1,c:['Lose no balls',g=>!g.lost]}];
+const COL={1:0x35d6ed,2:0xa77bff,3:0xff5c8a,B:0xff8a2b,X:0x8b91ab,C:0xffc247};
+
+let ac,master,muted=false,beat=0;
+function tone(f,d=.1,type='square',v=.12,to){if(!ac||muted)return;const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime;o.type=type;o.frequency.setValueAtTime(f,t);if(to)o.frequency.exponentialRampToValueAtTime(to,t+d);a.gain.setValueAtTime(v,t);a.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(a).connect(master);o.start(t);o.stop(t+d)}
+function audio(){if(ac)return ac.resume();ac=new(window.AudioContext||window.webkitAudioContext)();master=ac.createGain();master.connect(ac.destination);
+setInterval(()=>{if(state!=='play')return;const n=[110,110,165,131,98,98,147,196][beat++%8];tone(n,.22,'triangle',.09);if(beat%2)tone(n*4,.07,'sine',.035)},240)}
+
+const box=$('g'),scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(45,1,1,200),ren=new THREE.WebGLRenderer({antialias:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,2));box.prepend(ren.domElement);scene.background=new THREE.Color(0x160f38);
+scene.add(new THREE.HemisphereLight(0xdde4ff,0x301850,.8));const sun=new THREE.DirectionalLight(0xffffff,.6);sun.position.set(-6,14,8);scene.add(sun);
+const mat=(c,e=.25)=>new THREE.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:e,roughness:.35});
+const cube=(w,h,d,c,e)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(c,e));scene.add(m);return m};
+cube(16.6,.3,25,0x21184d,.3).position.y=-.6;
+[-8.3,8.3].forEach(x=>cube(.3,1,25,0x35d6ed,.6).position.x=x);cube(16.9,1,.3,0x35d6ed,.6).position.z=-12.4;
+const grid=new THREE.GridHelper(90,45,0xff5c8a,0x4a3590);grid.position.y=-3;scene.add(grid);
+const pad=cube(1,.7,.7,0xf3f0ff,.4);pad.position.z=10;
+const well=new THREE.Mesh(new THREE.TorusGeometry(1.2,.15,8,32),mat(0xa77bff,.9));well.rotation.x=Math.PI/2;well.position.z=2;scene.add(well);
+const wall=cube(16.6,.5,.25,0x4dff9a,.9);wall.position.z=11.4;wall.visible=false;
+const ballGeo=new THREE.SphereGeometry(.32,16,12),bitGeo=new THREE.BoxGeometry(.18,.18,.18);
+
+function fit(){const w=box.clientWidth,h=box.clientHeight;ren.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix();
+for(let d=20;d<150;d+=1){cam.position.set(0,d*.84,d*.54);cam.lookAt(0,0,0);cam.updateMatrixWorld();
+if([[-8.5,-12.5],[8.5,-12.5],[-8.5,11],[8.5,11]].every(([x,z])=>{const p=new THREE.Vector3(x,0,z).project(cam);return Math.abs(p.x)<.98&&Math.abs(p.y)<.86}))break}
+cam.userData.p=cam.position.clone()}
+addEventListener('resize',fit);fit();
+
+let state='menu',lvl=0,score=0,lives=3,bricks=[],balls=[],caps=[],bits=[],g={},target=0,shake=0,keys={},fx={},high=0;
+let data=null,ref=null,unsub=null,total=0,saveT=0,freeze=0;
+const DEVICE=R().toString(36).slice(2);
+const blank=()=>({save:null,high:0,stats:{playSeconds:0,currentLevel:1,levelsCleared:0},levels:{}});
+const lv=i=>data.levels['L'+(i+1)]||(data.levels['L'+(i+1)]={attempts:0,passes:0,triesToPass:0,seconds:0,bestBricksCleared:0,totalBricks:0});
+const left=()=>bricks.filter(b=>b.k!=='X').length;
+const xyz=o=>({x:o.m.position.x,y:o.m.position.y,z:o.m.position.z});
+const snapshot=()=>({fresh:false,lvl,score,lives,total,cleared:total-left(),pad:pad.position.x,g:{...g},fx:{...fx},
+bricks:bricks.map(b=>({...xyz(b),bx:b.x,k:b.k,hp:b.hp})),balls:balls.map(b=>({...xyz(b),vx:b.vx,vz:b.vz,stuck:b.stuck})),caps:caps.map(c=>({...xyz(c),type:c.type}))});
+function persist(save){if(!data)return;data.save=save;data.high=high;data.device=DEVICE;data.updatedAt=Date.now();
+data.stats.currentLevel=(save?save.lvl:0)+1;data.stats.levelsCleared=Object.values(data.levels).filter(l=>l.passes).length;
+if(ref)ref.set(data).catch(e=>toast('Save failed: '+e.code));else try{localStorage.setItem('prism-guest',JSON.stringify(data))}catch(e){}}
+function capsule(x,z,type){const bad=type==='curse',c={shrink:0xff2244,curse:0xd10070,cannon:0xff7a00,shield:0x4dff9a}[type]||0xffc247;
+const m=cube(1.1,.4,.5,c,.7);if(bad){m.geometry=new THREE.OctahedronGeometry(.6)}m.position.set(x,0,z);caps.push({m,type})}
+const clear=a=>{a.forEach(o=>scene.remove(o.m));a.length=0};
+function brick(x,z,k,w=1.55){const m=cube(w,k==='C'?1.6:.8,k==='C'?1.6:.8,COL[k]);m.position.set(x,0,z);
+bricks.push({m,k,w:w/2,d:k==='C'?.8:.4,hp:k==='C'?18:k==='B'?1:k==='X'?1e9:+k,x})}
+function load(){clear(bricks);clear(balls);clear(caps);clear(bits);const L=LV[lvl];
+L.r.forEach((row,r)=>[...row].forEach((k,c)=>k!=='.'&&brick((c-4)*1.75,-8+r*1.15,k)));
+if(L.boss)brick(0,-10.5,'C',3);
+well.visible=!!L.well;g={t:0,best:0,combo:0,lost:false,drop:0};fx={wide:0,fire:0,slow:0,cannon:0,shield:0};total=left();serve()}
+function begin(){load();const r=lv(lvl);r.attempts++;r.totalBricks=total;persist(snapshot())}
+function restore(v){lvl=v.lvl;load();clear(bricks);clear(balls);score=v.score;lives=v.lives;total=v.total;g={...v.g};fx={...v.fx};pad.position.x=target=v.pad;
+v.bricks.forEach(o=>{brick(o.bx,o.z,o.k,o.k==='C'?3:1.55);const b=bricks[bricks.length-1];b.m.position.x=o.x;b.hp=o.hp;if('123'.includes(o.k)){b.m.material.color.setHex(COL[o.hp]);b.m.material.emissive.setHex(COL[o.hp])}});
+v.balls.forEach(o=>addBall(o.x,o.z,o.vx,o.vz,o.stuck));v.caps.forEach(o=>capsule(o.x,o.z,o.type));freeze=1}
+function addBall(x,z,vx,vz,stuck){const m=new THREE.Mesh(ballGeo,mat(0xffffff,.8));scene.add(m);m.position.set(x,0,z);balls.push({m,vx,vz,stuck})}
+function serve(){addBall(pad.position.x,9.3,0,0,true)}
+function launch(){if(state!=='play')return;balls.forEach(b=>{if(b.stuck){b.stuck=false;b.vx=(R()-.5)*8;b.vz=-13-lvl*.7;tone(330,.15,'square',.12,660)}})}
+function burst(p,c,n=10){for(let i=0;i<n;i++){const m=new THREE.Mesh(bitGeo,mat(c,.8));m.position.copy(p);scene.add(m);bits.push({m,v:new THREE.Vector3((R()-.5)*9,R()*8,(R()-.5)*9),life:.7})}}
+function hit(b,blast){if(!bricks.includes(b)||b.k==='X'&&!blast)return b.k==='X'&&tone(900,.05);
+b.hp-=blast?3:1;g.combo+=blast?0:1;g.best=Math.max(g.best,g.combo);score+=10*Math.max(1,g.combo);tone(260+g.combo*45,.09);
+if(b.hp>0){burst(b.m.position,0xffffff,4);if(b.k!=='C'){b.m.material.color.setHex(COL[b.hp]);b.m.material.emissive.setHex(COL[b.hp])}return}
+scene.remove(b.m);bricks.splice(bricks.indexOf(b),1);burst(b.m.position,COL[b.k],b.k==='C'?60:10);
+if(b.k==='B'){shake=.5;tone(150,.5,'sawtooth',.25,30);bricks.filter(o=>o.m.position.distanceTo(b.m.position)<2.4).forEach(o=>hit(o,true))}
+if(R()<.22){const t=['wide','multi','fire','slow','life','shrink','cannon','cannon','shield','shield','curse','curse'];capsule(b.m.position.x,b.m.position.z,t[R()*t.length|0])}}
+function power(t){if(fx.shield>0&&(t==='curse'||t==='shrink'))return toast('Shield blocked it');
+if(t==='curse'){lives--;g.lost=true;shake=.5;tone(400,.6,'sawtooth',.25,40);toast('Curse: one life lost');if(lives<1)end(false);return}
+if(t==='cannon'||t==='shield'){fx[t]=t==='cannon'?8:10;tone(120,.4,'square',.2,900);return toast(t==='cannon'?'Cannonball':'Shield: you cannot fail')}
+tone(t==='shrink'?300:500,.3,'sine',.25,t==='shrink'?80:1400);let label={wide:'Wide paddle',multi:'Multiball',fire:'Fireball',slow:'Slow motion',life:'Extra life',shrink:'Paddle shrunk'}[t];
+if(t==='life')lives++;else if(t==='multi')balls.slice(0,3).forEach(b=>{if(!b.stuck)[-5,5].forEach(d=>addBall(b.m.position.x,b.m.position.z,b.vx+d,b.vz,false))});
+else if(t==='shrink')fx.wide=-9;else fx[t]=9;toast(label)}
+let note='',noteT=0;const toast=s=>{note=s;noteT=2};
+function show(h,t,btn){$('h').textContent=h;$('t').textContent=t;$('go').textContent=btn||'';$('go').hidden=!btn;$('auth').hidden=!!btn||!!data;
+$('more').hidden=!btn;$('new').hidden=state!=='menu';$('out').hidden=!ref;$('stats').innerHTML='';$('spin').hidden=true;$('msg').style.display='flex'}
+function menu(note){state='menu';const v=data.save;clear(bricks);clear(balls);clear(caps);
+if(v){lvl=v.lvl;score=v.score;lives=v.lives}else{lvl=0;score=0;lives=3}
+show('Prism Breach',note||(v?`Level ${lvl+1}, score ${score}, ${lives} lives.`+(v.fresh?'':` ${v.cleared} of ${v.total} bricks cleared.`):'Gold helps, orange is a cannonball, green is a shield. Dodge the red capsules.'),v?'Continue':'Start game')}
+function end(win){state=win?'won':'over';high=Math.max(high,score);const r=lv(lvl);r.bestBricksCleared=Math.max(r.bestBricksCleared,total-left());
+persist(win?null:{fresh:true,lvl,score:0,lives:3});
+show(win?'Core shattered':'Out of balls',`Score ${score}. Best ${high}.`,win?'Play again':'Retry level')}
+function go(){audio();const v=data.save;
+if(state==='menu'&&v&&!v.fresh)restore(v);
+else if(state==='pause')freeze=1;
+else{if(state==='menu'){lvl=v?v.lvl:0;score=v?v.score:0;lives=v?v.lives:3}else if(state==='next')lvl++;else{if(state==='won')lvl=0;score=0;lives=3}begin()}
+state='play';$('msg').style.display='none';$('go').blur();toast(LV[lvl].n)}
+$('go').onclick=go;
+let armed=0;$('new').onclick=()=>{if(Date.now()-armed>3000){armed=Date.now();$('t').textContent='Click New game again to abandon this run. Your stats stay.';return}persist(null);menu()};
+$('st').onclick=()=>{const s=data.stats;$('stats').innerHTML=`<p>${(s.playSeconds/3600).toFixed(2)} hours played. ${s.levelsCleared} of 6 levels cleared. Current level ${s.currentLevel}.</p><table><tr><th>Level<th>Tries<th>Passes<th>Tries to first pass<th>Best bricks</tr>`+
+LV.map((L,i)=>{const r=data.levels['L'+(i+1)]||{};return`<tr><td>${i+1}<td>${r.attempts||0}<td>${r.passes||0}<td>${r.triesToPass||'-'}<td>${r.bestBricksCleared||0}/${r.totalBricks||'-'}</tr>`}).join('')+'</table>'};
+function useData(d,note){data=Object.assign(blank(),d);high=data.high;menu(note)}
+if(FIREBASE_CONFIG.apiKey.startsWith('PASTE')){let d;try{d=JSON.parse(localStorage.getItem('prism-guest'))}catch(e){}useData(d,'Guest mode: paste your Firebase config to turn on accounts and cloud saves.')}
+else{firebase.initializeApp(FIREBASE_CONFIG);const au=firebase.auth(),db=firebase.firestore();db.enablePersistence().catch(()=>{});
+let wait=0;
+const busy=t=>{show('Prism Breach',t);$('auth').hidden=true;$('spin').hidden=false};
+const NICE={'auth/invalid-credential':'Wrong email or password.','auth/invalid-login-credentials':'Wrong email or password.','auth/email-already-in-use':'That email already has an account. Try Sign in.','auth/weak-password':'Use at least 6 characters.','auth/invalid-email':'Enter a valid email address.','auth/popup-closed-by-user':'Google sign-in was cancelled.','auth/popup-blocked':'Your browser blocked the popup. Allow it and try again.','auth/network-request-failed':'No connection. Check your internet.'};
+const fail=e=>{clearTimeout(wait);show('Prism Breach',NICE[e.code]||e.message)};
+const attempt=(label,fn)=>{busy(label);fn().catch(fail)};
+const signIn=()=>attempt('Signing in...',()=>au.signInWithEmailAndPassword($('em').value.trim(),$('pw').value));
+$('in').onclick=signIn;$('pw').onkeydown=e=>{if(e.key==='Enter')signIn()};
+$('up').onclick=()=>attempt('Creating your account...',()=>au.createUserWithEmailAndPassword($('em').value.trim(),$('pw').value));
+$('gg').onclick=()=>attempt('Waiting for Google...',()=>au.signInWithPopup(new firebase.auth.GoogleAuthProvider()));
+$('rs').onclick=()=>attempt('Sending reset link...',()=>au.sendPasswordResetEmail($('em').value.trim()).then(()=>show('Prism Breach','Check your email for a reset link.')));
+$('out').onclick=async()=>{persist(data.save);await au.signOut()};
+busy('Loading...');
+au.onAuthStateChanged(u=>{if(unsub)unsub();unsub=ref=data=null;clearTimeout(wait);$('pw').value='';high=0;state='menu';clear(bricks);clear(balls);clear(caps);
+if(!u)return show('Prism Breach','Sign in to save your progress on every device.');
+ref=db.collection('users').doc(u.uid);let first=true,stamp=0;busy('Loading your progress...');
+wait=setTimeout(()=>{$('t').textContent='Still connecting. Check your internet and that the Firestore database has been created.'},8000);
+unsub=ref.onSnapshot({includeMetadataChanges:true},s=>{if(s.metadata.hasPendingWrites||(!s.exists&&s.metadata.fromCache))return;const d=s.data();
+clearTimeout(wait);if(first||(d&&d.device!==DEVICE&&d.updatedAt!==stamp))useData(d,first?'':'Your progress changed on another device. Continue from there.');first=false;stamp=d&&d.updatedAt},fail)})}
+$('mute').onclick=e=>{muted=!muted;e.target.textContent=muted?'Sound off':'Sound on';e.target.blur()};
+function pause(){if(state==='play'){state='pause';persist(snapshot());show('Paused','Progress saved.','Resume')}}
+addEventListener('blur',pause);document.addEventListener('visibilitychange',()=>document.hidden&&pause());
+const ray=new THREE.Raycaster(),plane=new THREE.Plane(new THREE.Vector3(0,1,0),0),pt=new THREE.Vector3();
+function aim(e){const r=ren.domElement.getBoundingClientRect();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam);if(ray.ray.intersectPlane(plane,pt))target=pt.x}
+ren.domElement.onpointermove=aim;ren.domElement.onpointerdown=e=>{aim(e)};ren.domElement.onpointerup=launch;
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;keys[e.code]=1;if(e.code==='Space'){e.preventDefault();launch()}if(e.code==='KeyP')state==='pause'?go():pause()});
+addEventListener('keyup',e=>keys[e.code]=0);
+
+function step(dt){const L=LV[lvl];g.t+=dt;for(const k in fx)fx[k]=fx[k]>0?Math.max(0,fx[k]-dt):Math.min(0,fx[k]+dt);
+target+=((keys.ArrowRight||0)-(keys.ArrowLeft||0))*18*dt;
+const pw=fx.wide>0?4.6:fx.wide<0?1.8:3;pad.scale.x=pw;target=Math.max(-8.1+pw/2,Math.min(8.1-pw/2,target));pad.position.x+=(target-pad.position.x)*Math.min(1,dt*22);
+bricks.forEach(b=>{if(L.move&&b.k!=='X')b.m.position.x=b.x+Math.sin(g.t*1.3+b.m.position.z)*.9;if(b.k==='C'){b.m.position.x=Math.sin(g.t*.9)*6;b.m.rotation.x+=dt}});
+if(L.drop&&(g.drop+=dt)>L.drop){g.drop=0;bricks.forEach(b=>b.m.position.z+=1);tone(70,.4,'sawtooth',.2);shake=.3;toast('The wall advances');
+if(bricks.some(b=>b.m.position.z>6)){if(!(fx.shield>0)){lives--;g.lost=true}bricks.forEach(b=>b.m.position.z-=5);if(lives<1)return end(false)}}
+const slow=fx.slow>0?.65:1;
+for(const b of [...balls]){const p=b.m.position;if(b.stuck){p.set(pad.position.x,0,9.3);continue}
+const n=4,h=dt*slow/n,r=fx.cannon>0?.7:.32;b.m.scale.setScalar(r/.32);for(let i=0;i<n;i++){
+if(L.well){const dx=-p.x,dz=2-p.z,d=Math.max(2,Math.hypot(dx,dz)),f=60/(d*d*d),s=Math.hypot(b.vx,b.vz);b.vx+=dx*f*h*8;b.vz+=dz*f*h*8;const k=s/Math.hypot(b.vx,b.vz);b.vx*=k;b.vz*=k}
+p.x+=b.vx*h;p.z+=b.vz*h;
+if(Math.abs(p.x)>7.8){p.x=Math.sign(p.x)*7.8;b.vx*=-1;tone(180,.04)}
+if(p.z<-11.9){p.z=-11.9;b.vz=Math.abs(b.vz);tone(180,.04)}
+if(b.vz>0&&p.z>9.35&&p.z<10.4&&Math.abs(p.x-pad.position.x)<pw/2+.3){const o=Math.max(-1,Math.min(1,(p.x-pad.position.x)/(pw/2))),s=13+lvl*.7+Math.min(4,g.t/30);b.vx=Math.sin(o*1.1)*s;b.vz=-Math.cos(o*1.1)*s;g.combo=0;tone(440,.08,'triangle',.2)}
+for(const k of bricks){const q=k.m.position,ox=k.w+r-Math.abs(p.x-q.x),oz=k.d+r-Math.abs(p.z-q.z);if(ox<=0||oz<=0)continue;
+if(fx.cannon>0&&k.k!=='C'){const at=q.clone();shake=.3;tone(90,.3,'sawtooth',.25,30);bricks.filter(o=>o.k!=='C'&&o.m.position.distanceTo(at)<1.9).forEach(o=>{o.hp=Math.min(o.hp,3);hit(o,true)});break}
+if(!(fx.fire>0&&k.k!=='X'&&k.k!=='C')){if(ox<oz){const s=Math.sign(p.x-q.x)||1;p.x+=s*ox;b.vx=s*Math.abs(b.vx)}else{const s=Math.sign(p.z-q.z)||1;p.z+=s*oz;b.vz=s*Math.abs(b.vz)}}
+hit(k,fx.cannon>0);break}}
+if(fx.shield>0&&b.vz>0&&p.z>11){p.z=11;b.vz=-Math.abs(b.vz);tone(600,.08,'sine',.2)}
+// keep the ball from looping sideways
+if(Math.abs(b.vz)<3)b.vz=b.vz<0?-3:3;
+b.m.material.emissive.setHex(fx.fire>0?0xff5500:0xffffff);if(R()<.5){burst(p,fx.fire>0?0xff6a00:0x35d6ed,1);const t=bits[bits.length-1];t.v.set(0,0,0);t.life=.25}
+if(p.z>12.5){scene.remove(b.m);balls.splice(balls.indexOf(b),1)}}
+for(const c of [...caps]){const p=c.m.position;p.z+=6*dt*slow;c.m.rotation.y+=dt*3;const got=Math.abs(p.z-10)<.6&&Math.abs(p.x-pad.position.x)<pw/2+.5;
+if(got||p.z>12){scene.remove(c.m);caps.splice(caps.indexOf(c),1);if(got)power(c.type);if(state!=='play')return}}
+if(!bricks.some(b=>b.k!=='X')){const ok=L.c[1](g);if(ok){score+=1000;lives++}tone(523,.5,'triangle',.25,1568);
+const rec=lv(lvl);rec.passes++;rec.triesToPass=rec.triesToPass||rec.attempts;rec.bestBricksCleared=total;
+if(lvl===LV.length-1)return end(true);state='next';high=Math.max(high,score);persist({fresh:true,lvl:lvl+1,score,lives});show(L.n+' cleared',ok?'Challenge met: +1000 and an extra life.':'Challenge missed. Onward.','Next level');return}
+if(!balls.length){lives--;g.lost=true;g.combo=0;shake=.4;tone(220,.6,'sawtooth',.2,50);if(lives<1)end(false);else{serve();persist(snapshot())}}}
+
+let last=0;function loop(now){requestAnimationFrame(loop);const real=Math.min(.25,(now-last)/1000||0),dt=Math.min(.033,real);last=now;
+if(state==='play'){data.stats.playSeconds+=real;lv(lvl).seconds+=real;noteT-=dt;if(freeze>0)freeze-=real;else step(dt);
+if(state==='play'&&(saveT+=real)>10){saveT=0;persist(snapshot())}}
+wall.visible=state!=='menu'&&fx.shield>0;
+for(const b of [...bits]){b.life-=dt;b.v.y-=18*dt;if(b.v.lengthSq()<50&&b.life<.25)b.v.set(0,0,0);b.m.position.addScaledVector(b.v,dt);b.m.scale.setScalar(Math.max(.05,b.life*1.6));if(b.life<=0){scene.remove(b.m);b.m.material.dispose();bits.splice(bits.indexOf(b),1)}}
+well.rotation.z+=dt*2;shake=Math.max(0,shake-dt);cam.position.copy(cam.userData.p);cam.position.x+=(R()-.5)*shake;
+$('s').textContent='Score '+score;$('l').textContent=`Level ${lvl+1}/6`;$('v').textContent='Balls '+lives;
+$('goal').textContent=state==='menu'?'':noteT>0?note:`${LV[lvl].c[0]} (${Math.floor(g.t||0)}s)`+(g.combo>1?`, combo x${g.combo}`:'')+['cannon','shield'].filter(k=>fx[k]>0).map(k=>`, ${k} ${Math.ceil(fx[k])}s`).join('');
+ren.render(scene,cam)}
+requestAnimationFrame(loop);
+</script></body></html>
